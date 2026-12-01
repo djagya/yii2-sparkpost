@@ -26,37 +26,6 @@ use yii\mail\BaseMessage;
 class Message extends BaseMessage
 {
     /**
-     * Helper map for message composing
-     * @var array
-     */
-    static private $messageAttributesMap = [
-        'campaign',
-        'metadata',
-        'substitutionData',
-        'description',
-        'returnPath',
-        'replyTo',
-        'subject',
-        'from',
-        'html',
-        'text',
-        'rfc822',
-        'customHeaders' => 'headers',
-        'recipients' => 'sparkpostRecipients',
-        'recipientList' => 'to.list_id',
-        'template' => 'templateId',
-        'useDraftTemplate',
-        'trackOpens' => 'options.open_tracking',
-        'trackClicks' => 'options.click_tracking',
-        'transactional' => 'options.transactional',
-        'sandbox' => 'options.sandbox',
-        'startTime' => 'options.start_time',
-        'inlineCss' => 'options.inline_css',
-        'inline_images' => 'images',
-        'attachments',
-    ];
-
-    /**
      * Either a string with email address OR an array with 'name' and 'email' keys.
      * @var string|array
      */
@@ -107,26 +76,9 @@ class Message extends BaseMessage
     private $_bcc = [];
 
     /**
-     * Compiled list of To, Cc and Bcc recipients for Sparkpost library.
-     *
-     * @link https://developers.sparkpost.com/api/#/reference/recipient-lists Recipient Lists and Attributes
-     * @var array
-     */
-    private $_sparkpostRecipients = [];
-
-    /**
      * @var string Email address
      */
     private $_replyTo;
-
-    /**
-     * Headers other than "Subject", "From", "To", and "Reply-To":
-     * [
-     *  'Cc' => string, // will be set (only if a template isn't used) to mark some recipients as CC recipients
-     * ]
-     * @var array
-     */
-    private $_headers = [];
 
     private $_subject;
 
@@ -841,37 +793,46 @@ class Message extends BaseMessage
     }
 
     /**
-     * Prepares the message and gives it's array representation to send it through SparkSpot API
-     * @see \SparkPost\Transmission::send()
+     * Gives the message as the body of the SparkPost "create transmission" request.
+     * @link https://developers.sparkpost.com/api/transmissions/#transmissions-post-send-a-transmission
      * @return array
      */
     public function toSparkPostArray()
     {
-        $this->prepareRecipients();
+        return $this->withoutEmpty([
+            'campaign_id' => $this->_campaign,
+            'description' => $this->_description,
+            'metadata' => $this->_metadata,
+            'substitution_data' => $this->_substitutionData,
+            'return_path' => $this->_returnPath,
+            'options' => $this->_options,
+            'recipients' => $this->isListUsed() ? ['list_id' => $this->_to['list_id']] : $this->buildRecipients(),
+            'content' => $this->withoutEmpty([
+                'from' => $this->_from,
+                'subject' => $this->_subject,
+                'html' => $this->_html,
+                'text' => $this->_text,
+                'reply_to' => $this->_replyTo,
+                'headers' => $this->_cc ? ['Cc' => $this->emailsToString($this->_cc)] : [],
+                'attachments' => $this->_attachments,
+                'inline_images' => $this->_images,
+                'template_id' => $this->_templateId,
+                'use_draft_template' => $this->_useDraftTemplate ?: null,
+                'email_rfc822' => $this->_rfc822,
+            ]),
+        ]);
+    }
 
-        $messageArray = [];
-
-        foreach (self::$messageAttributesMap as $k => $v) {
-            if (is_int($k)) {
-                $attributeName = '_' . $v;
-                $k = $v;
-            } else {
-                $attributeName = '_' . $v;
-            }
-
-            if (strpos($attributeName, '.') !== false) {
-                list($attributeName, $key) = explode('.', $attributeName);
-                $value = ArrayHelper::getValue($this->{$attributeName}, $key);
-            } else {
-                $value = $this->$attributeName;
-            }
-
-            if ($value || is_bool($value)) {
-                $messageArray[$k] = $value;
-            }
-        }
-
-        return $messageArray;
+    /**
+     * Drops the empty values, but keeps `false`.
+     * @param array $values
+     * @return array
+     */
+    private function withoutEmpty(array $values)
+    {
+        return array_filter($values, function ($value) {
+            return $value || is_bool($value);
+        });
     }
 
     /**
@@ -897,17 +858,33 @@ class Message extends BaseMessage
     }
 
     /**
-     * Compile To, Cc and Bcc recipients to _sparkpostRecipients list, set needed for CC headers.
+     * Compiles the To, Cc and Bcc addresses to the SparkPost recipients list.
      *
-     * To mark email as a Cc email we need to set 'header_to' equals the main recipients + set Cc header equals Cc recipients.
-     * To mark email as a Bcc email we just need to set 'header_to' equals the main recipients.
+     * To mark an email as a Cc email we need to set 'header_to' equals the main recipients + set Cc header equals Cc recipients.
+     * To mark an email as a Bcc email we just need to set 'header_to' equals the main recipients.
+     *
+     * @return array
      */
-    private function prepareRecipients()
+    private function buildRecipients()
     {
-        $this->_sparkpostRecipients = [];
+        $toRecipients = $this->emailsToString($this->_to);
 
-        // To
-        foreach ($this->_to as $email => $name) {
+        return array_merge(
+            $this->buildRecipientsOf($this->_to),
+            $this->buildRecipientsOf($this->_cc, $toRecipients),
+            $this->buildRecipientsOf($this->_bcc, $toRecipients)
+        );
+    }
+
+    /**
+     * @param array $addresses in the form of the `setTo()` argument
+     * @param string|null $headerTo set for Cc and Bcc addresses
+     * @return array
+     */
+    private function buildRecipientsOf(array $addresses, $headerTo = null)
+    {
+        $recipients = [];
+        foreach ($addresses as $email => $name) {
             if (is_int($email)) {
                 $email = $name;
                 $address = ['email' => $email];
@@ -915,47 +892,15 @@ class Message extends BaseMessage
                 $address = ['email' => $email, 'name' => $name];
             }
 
-            // Include user-specific data.
-            $this->_sparkpostRecipients[] = array_merge(
-                ['address' => $address],
-                ArrayHelper::getValue($this->_userData, $email, [])
-            );
-        }
-
-        $toRecipients = $this->emailsToString($this->_to);
-
-        // Cc
-        foreach ($this->_cc as $email => $name) {
-            if (is_int($email)) {
-                $address = ['email' => $name, 'header_to' => $toRecipients];
-            } else {
-                $address = ['email' => $email, 'name' => $name];
+            if ($headerTo !== null) {
+                $address['header_to'] = $headerTo;
             }
 
             // Include user-specific data.
-            $this->_sparkpostRecipients[] = array_merge(
-                ['address' => $address],
-                ArrayHelper::getValue($this->_userData, $email, [])
-            );
-        }
-        if ($this->_cc) {
-            $this->_headers['Cc'] = $this->emailsToString($this->_cc);
+            $recipients[] = array_merge(['address' => $address], ArrayHelper::getValue($this->_userData, $email, []));
         }
 
-        // Bcc
-        foreach ($this->_bcc as $email => $name) {
-            if (is_int($email)) {
-                $address = ['email' => $name, 'header_to' => $toRecipients];
-            } else {
-                $address = ['email' => $email, 'name' => $name];
-            }
-
-            // Include user-specific data.
-            $this->_sparkpostRecipients[] = array_merge(
-                ['address' => $address],
-                ArrayHelper::getValue($this->_userData, $email, [])
-            );
-        }
+        return $recipients;
     }
 
     /**
@@ -965,7 +910,7 @@ class Message extends BaseMessage
      */
     private function getBinaryMimeType($content)
     {
-        $finfo = new \finfo(FILEINFO_MIME);
+        $finfo = new \finfo(FILEINFO_MIME_TYPE);
 
         return $finfo->buffer($content);
     }
