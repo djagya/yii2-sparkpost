@@ -1,36 +1,26 @@
 SparkPost API Yii2 Mailer
 ======================
 SparkPost API Mailer for Yii2  
-[![Latest Stable Version](https://poser.pugx.org/djagya/yii2-sparkpost/v/stable)](https://packagist.org/packages/djagya/yii2-sparkpost) [![Build Status](https://travis-ci.org/djagya/yii2-sparkpost.svg)](https://travis-ci.org/djagya/yii2-sparkpost) [![Total Downloads](https://poser.pugx.org/djagya/yii2-sparkpost/downloads)](https://packagist.org/packages/djagya/yii2-sparkpost) [![License](https://poser.pugx.org/djagya/yii2-sparkpost/license)](https://packagist.org/packages/djagya/yii2-sparkpost)
+[![Latest Stable Version](https://poser.pugx.org/djagya/yii2-sparkpost/v/stable)](https://packagist.org/packages/djagya/yii2-sparkpost) [![Tests](https://github.com/djagya/yii2-sparkpost/actions/workflows/tests.yml/badge.svg)](https://github.com/djagya/yii2-sparkpost/actions/workflows/tests.yml) [![Total Downloads](https://poser.pugx.org/djagya/yii2-sparkpost/downloads)](https://packagist.org/packages/djagya/yii2-sparkpost) [![License](https://poser.pugx.org/djagya/yii2-sparkpost/license)](https://packagist.org/packages/djagya/yii2-sparkpost)
 
 
 
 Installation
 ------------
 
-The preferred way to install this extension is through [composer](http://getcomposer.org/download/).
-
-Either run
+Requires PHP 8.1+, Yii 2.0.50+ and the `curl` extension. The preferred way to install this extension is through [composer](http://getcomposer.org/download/).
 
 ```
-php composer.phar require --prefer-dist djagya/yii2-sparkpost "*"
+composer require djagya/yii2-sparkpost
 ```
 
-or add
-
-```
-"djagya/yii2-sparkpost": "*"
-```
-
-to the require section of your `composer.json` file.
+Upgrading from 0.4? See [Upgrading from 0.4](#upgrading-from-04).
 
 
 Set Up
 ------
 
-To use SparkPost you will need to have a [SparkPost Account](https://www.sparkpost.com/). 
-
-They have a free Developer account that includes up to 15K messages/month, as well as a sandbox for ongoing development and testing with the same built-in features and performance as their paid plans, with no time limitation. 
+To use SparkPost you will need to have a [SparkPost Account](https://www.sparkpost.com/) (now Bird Email).
 
 Once you have an account you will need to create an **API Key**.  
 You can create as many API keys as you want, and it's best practice to create one for each website.  
@@ -40,7 +30,7 @@ For testing purposes, while you're waiting for domain verification, you can use 
 Usage
 -----
 
-To use this extension, add the following code in your application configuration (default cUrl http adapter will be used):
+To use this extension, add the following code in your application configuration:
 
 ```php 
 return [
@@ -51,7 +41,6 @@ return [
             'apiKey' => 'YOUR_API_KEY',
             'viewPath' => '@common/mail',
             'defaultEmail' => 'sender@example.com', // optional if 'adminEmail' app param is specified or 'useDefaultEmail' is false
-            'retryLimit' => 5, // optional
         ],
     ],
 ];
@@ -59,31 +48,28 @@ return [
 
 If you want to disable default "from" and "reply to" email address for messages you can set `useDefaultEmail` to `false` in Mailer config, but then you must specify "from" email address for every message you send.
 
-Property `retryLimit` allows to make Mailer relatively failover.
-Mailer will try to send a transmission few times if it's getting an exception from Sparkpost, because sometimes Sparkpost API fails.
-When transmission send attempts count reaches specified `retryLimit` - last exception we got will be thrown.
-To disable that behavior and try to send transmission only once you can set `retryLimit` to `0`.
+### EU region
 
-### Http Adapters
-
-You can use different http adapters: cUrl (default), guzzle, etc. Full list is here: [available adapters](https://github.com/egeloen/ivory-http-adapter/blob/master/doc/adapters.md).  
-For detailed information refer to [ivory-http-adapter](https://github.com/egeloen/ivory-http-adapter).
-
-To configure a http adapter that will be used by mailer you must specify `httpAdapter` attribute in the component configuration, you can use string, array or closure (`BaseYii::createObject()` is used to instantiate an adapter):
+Accounts in the SparkPost EU region use another API host:
 
 ```php 
-return [
-    //....
-    'components' => [
-        'mailer' => [
-            'class' => 'djagya\sparkpost\Mailer',
-            'apiKey' => 'YOUR_API_KEY',
-            'viewPath' => '@common/mail',
-            'httpAdapter' => 'Ivory\HttpAdapter\Guzzle6HttpAdapter', // OR array or closure
-        ],
-    ],
-];
+'mailer' => [
+    'class' => 'djagya\sparkpost\Mailer',
+    'apiKey' => 'YOUR_API_KEY',
+    'apiUrl' => 'https://api.eu.sparkpost.com/api/v1',
+],
 ```
+
+### Timeout and retries
+
+Mailer sends one JSON `POST` to `<apiUrl>/transmissions` with [yii2-httpclient](https://github.com/yiisoft/yii2-httpclient) (cURL transport).
+
+- `timeout` is the number of seconds a single request may take, 4 by default.
+- `retryLimit` is how many times a failed send is retried, 5 by default; `0` sends only once. Only server errors (5xx) and network errors (including a timeout) are retried; an answer 4xx (a wrong API key, a rejected transmission) never is.
+- `retryDelay` is the wait before the first retry in seconds, 0.2 by default; it doubles with every further retry.
+- `httpClient` is the HTTP client, an instance or a configuration array (by default a `yii\httpclient\Client` with `CurlTransport`). Set it to use a proxy or another transport.
+
+When the transmission still fails, the error is logged and `lastError` holds a `djagya\sparkpost\ApiException` with the HTTP status (`getStatusCode()`, `0` if there was no answer) and the raw response body (`getBody()`, SparkPost describes the error there). With `developmentMode` on (the default) that exception is also thrown; with it off `send()` returns `false`.
 
 ### Send an email
 
@@ -103,7 +89,7 @@ After email was sent few properties are filled with last transmission informatio
 $mailer = Yii::$app->mailer;
 
 $mailer->lastTransmissionId; // string, id of the last transmission
-$mailer->lastError; // APIResponseException we got from Sparkpost library with detailed information from the response
+$mailer->lastError; // ApiException with the status and the body of the failed response, null if the last send succeeded
 $mailer->sentCount; // int, amount of successfuly sent messages
 $mailer->rejectedCount; // int, amount of rejected messages
 ```
@@ -184,22 +170,27 @@ Yii::$app->mailer->compose(['template' => 'sparkpost_template_id'], ['template_p
     ->send();
 ```
 
+Upgrading from 0.4
+-------------------
+
+1.0.0 talks to the SparkPost API directly and no longer uses the `sparkpost/sparkpost` library. 0.4.x keeps working for apps on older PHP; to move to 1.0:
+
+- Use PHP 8.1+ and Yii 2.0.50+, then `composer require djagya/yii2-sparkpost:^1.0`.
+- The `httpAdapter` option (Ivory http adapters) is removed; use `httpClient` (see above). `sparkpostConfig` and `getSparkPost()` are removed too.
+- A failed send throws `djagya\sparkpost\ApiException` (in development mode) instead of `SparkPost\APIResponseException`, and `lastError` is an `ApiException`. It has `getStatusCode()` and `getBody()` instead of `getAPICode()`, `getAPIMessage()` and `getAPIDescription()`.
+- Retries now happen only for 5xx and network errors, with a growing delay; before, every error was retried at once. `retryLimit` keeps its meaning.
+- New: `apiUrl` (EU region), `timeout`, `retryDelay`.
+- Fixed: embedded images (`embed()`, `embedContent()`) are now sent, and a Cc or Bcc recipient given with a name (`['cc@example.com' => 'Name']`) is now sent as a copy, not as a second main recipient.
+
 Unit Testing
 ------------
 
-You must have Codeception installed to be able to run unit tests.
-
-To run tests:  
 ```
-php /vendor/bin/codecept run
+composer install
+vendor/bin/phpunit
 ```
 
-If you want to try to send a real message, you should add APIKEY environment variable (it should be a real API key from SparkPost).  
-Example:  
-```
-APIKEY=your_api_key php /vendor/bin/codecept run
-```
-
+The tests use a fake HTTP transport and never call SparkPost.
 
 Logs
 ----
