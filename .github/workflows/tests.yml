@@ -33,5 +33,7 @@ jobs:
           extensions: curl, fileinfo, mbstring
           coverage: none
           ini-values: error_reporting=E_ALL, display_errors=On
-      - run: composer update --no-interaction --prefer-dist --prefer-lowest
+      - run: composer update --no-interaction --prefer-dist
+      # Only our two requirements are lowered: the lowest yii2-composer predates Composer 2 and can't install anything.
+      - run: composer update yiisoft/yii2 yiisoft/yii2-httpclient --no-interaction --prefer-dist --prefer-lowest
       - run: vendor/bin/phpunit
