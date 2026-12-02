@@ -8,7 +8,7 @@ SparkPost API Mailer for Yii2
 Installation
 ------------
 
-Requires PHP 8.1+, Yii 2.0.50+ and the `curl` extension. The preferred way to install this extension is through [composer](http://getcomposer.org/download/).
+Requires PHP 8.1+, Yii 2.0.55+ and the `curl` and `fileinfo` extensions. The preferred way to install this extension is through [composer](http://getcomposer.org/download/).
 
 ```
 composer require djagya/yii2-sparkpost
@@ -67,7 +67,7 @@ Mailer sends one JSON `POST` to `<apiUrl>/transmissions` with [yii2-httpclient](
 - `timeout` is the number of seconds a single request may take, 4 by default.
 - `retryLimit` is how many times a failed send is retried, 5 by default; `0` sends only once. Only server errors (5xx), rate limiting (429) and failures to connect (the host can't be resolved or reached) are retried. A timeout or a cut answer is not, because the mail may already be sent; nor is any other 4xx answer (a wrong API key, a rejected transmission).
 - `retryDelay` is the wait before the first retry in seconds, 0.2 by default; it doubles with every further retry, up to 5 seconds. A 429 answer with a `Retry-After` header in seconds is waited for that long instead (also at most 5 seconds).
-- `httpClient` is the HTTP client: an instance, a component id, a class name, or a configuration array; a class name and an array are merged onto the default (`djagya\sparkpost\HttpClient` with `CurlTransport`), so `['requestConfig' => [...]]` is enough to set a proxy. The default client keeps the API key and the message out of the Yii log and profiler (yii2-httpclient writes every request there); **a client you bring yourself (an instance or a component id) must redact the `Authorization` header itself**, and must use `CurlTransport` or turn TLS verification on, as the default transport of yii2-httpclient doesn't verify certificates.
+- `httpClient` is the HTTP client: an instance, a component id, a class name, or a configuration array; a `class` you set must extend `djagya\sparkpost\HttpClient` (the plain `yii2-httpclient` Client logs the key and the body); a class name and an array are merged onto the default (`djagya\sparkpost\HttpClient` with `CurlTransport`), so `['requestConfig' => [...]]` is enough to set a proxy. The default client keeps the API key and the message out of the Yii log and profiler (yii2-httpclient writes every request there); **a client you bring yourself (an instance or a component id) must redact the `Authorization` header itself**, and must use `CurlTransport` or turn TLS verification on, as the default transport of yii2-httpclient doesn't verify certificates.
 
 When the transmission still fails, the error is logged and `lastError` holds a `djagya\sparkpost\ApiException` with the HTTP status (`getStatusCode()`, `0` if there was no answer) and the raw response body (`getBody()`, SparkPost describes the error there). With `developmentMode` on (the default) that exception is also thrown; with it off `send()` returns `false`.
 
@@ -175,7 +175,7 @@ Upgrading from 0.4
 
 1.0.0 talks to the SparkPost API directly and no longer uses the `sparkpost/sparkpost` library. 0.4.x keeps working for apps on older PHP; to move to 1.0:
 
-- Use PHP 8.1+ and Yii 2.0.50+, then `composer require djagya/yii2-sparkpost:^1.0`.
+- Use PHP 8.1+ and Yii 2.0.55+ (older Yii versions have a security advisory; yii2-httpclient 2.0.16 also breaks on PHP 8.5), then `composer require djagya/yii2-sparkpost:^1.0`.
 - The `httpAdapter` option (Ivory http adapters) is removed; use `httpClient` (see above). `sparkpostConfig` and `getSparkPost()` are removed too.
 - A failed send throws `djagya\sparkpost\ApiException` (in development mode) instead of `SparkPost\APIResponseException`, and `lastError` is an `ApiException`. It has `getStatusCode()` and `getBody()` instead of `getAPICode()`, `getAPIMessage()` and `getAPIDescription()`.
 - Retries now happen only for 5xx, 429 and failures to connect, with a growing delay (at most 5 seconds); before, every error was retried at once. A timeout is no longer retried, as the mail may be sent. `retryLimit` keeps its meaning.
@@ -183,6 +183,7 @@ Upgrading from 0.4
 - The default `return_path` (`default@sparkpostmail.com`) is no longer sent; set `setReturnPath()` if you need one.
 - `use_draft_template` is now sent under `content`, where the API reads it (draft templates never worked in 0.4).
 - `embed()` and `embedContent()` return `cid:NAME`, the value for `<img src="...">`, where NAME is the name the image is sent with, URL-encoded (`my logo.png` gives `cid:my%20logo.png`). An empty file name or content throws an `InvalidArgumentException`.
+- `toSparkPostArray()` now returns the raw API request body (`campaign_id`, `content.*`, `options`, ...), not the keys of the old SDK.
 - New: `apiUrl` (EU region), `timeout`, `retryDelay`.
 - Fixed: embedded images (`embed()`, `embedContent()`) are now sent, and a Cc or Bcc recipient given with a name (`['cc@example.com' => 'Name']`) is now sent as a copy, not as a second main recipient.
 

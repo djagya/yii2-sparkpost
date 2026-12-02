@@ -21,3 +21,17 @@ jobs:
           ini-values: error_reporting=E_ALL, display_errors=On
       - run: composer update --no-interaction --prefer-dist
       - run: vendor/bin/phpunit
+
+  lowest:
+    # The oldest versions composer.json allows must work too.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: curl, fileinfo, mbstring
+          coverage: none
+          ini-values: error_reporting=E_ALL, display_errors=On
+      - run: composer update --no-interaction --prefer-dist --prefer-lowest
+      - run: vendor/bin/phpunit

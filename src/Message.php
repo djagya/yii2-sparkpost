@@ -503,7 +503,7 @@ class Message extends BaseMessage
     public function attach($fileName, array $options = [])
     {
         if (!$fileName) {
-            throw new \InvalidArgumentException('The file name of an embedded image can\'t be empty.');
+            return $this;
         }
 
         $this->attachContent(file_get_contents($fileName), [

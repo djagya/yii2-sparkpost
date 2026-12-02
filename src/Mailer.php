@@ -59,7 +59,8 @@ class Mailer extends BaseMailer
 
     /**
      * The HTTP client used to talk to the API: an instance, a component id, a class name, or a configuration array;
-     * a class name and an array are merged onto the default (HttpClient with CurlTransport). The default client keeps
+     * a class name and an array are merged onto the default (HttpClient with CurlTransport). A `class` you set must
+     * extend `djagya\sparkpost\HttpClient` (the plain yii\httpclient\Client logs the key and the body). The default client keeps
      * the API key out of the Yii log; an instance or a component id you bring must do that itself, and must use
      * CurlTransport or turn TLS verification on (the default transport of yii2-httpclient doesn't verify certificates).
      * @var Client|array|string
@@ -246,12 +247,12 @@ class Mailer extends BaseMailer
     {
         $payload = $message->toSparkPostArray();
         $result = $this->postTransmission($payload);
-        if (!is_array($result)) {
+        if (!isset($result['results'])) {
             // The API answered 2xx, so the mail was most likely accepted; false would invite a resend.
             // The number of accepted recipients is unknown: sentCount is a best guess, all the recipients sent
             // (1 when a stored recipients list is used).
             $this->sentCount = count($payload['recipients']);
-            \Yii::warning('SparkPost answered 2xx with a body that is not JSON, the mail is taken as sent',
+            \Yii::warning('SparkPost answered 2xx with a body that is not JSON or has no "results", the mail is taken as sent',
                 self::LOG_CATEGORY);
 
             return true;

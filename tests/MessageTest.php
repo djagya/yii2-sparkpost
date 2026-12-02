@@ -279,6 +279,15 @@ class MessageTest extends TestCase
         }
     }
 
+    public function testAttachWithoutFileNameIsIgnored()
+    {
+        $message = new Message();
+
+        $this->assertSame($message, $message->attach(''));
+        $this->assertSame($message, $message->attach(null));
+        $this->assertSame([], $message->getAttachments());
+    }
+
     public function testStartTimeAsDateTimeIsFormatted()
     {
         $message = (new Message())->setTo('to@ex.com')

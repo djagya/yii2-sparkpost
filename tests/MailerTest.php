@@ -356,6 +356,20 @@ class MailerTest extends TestCase
         $this->assertSame(3, $mailer->sentCount);
     }
 
+    public function testSuccessWithoutResultsIsSentLikeNonJson()
+    {
+        $mailer = $this->mailer([[200, '{}']]);
+        Yii::getLogger()->messages = [];
+
+        $this->assertTrue($mailer->compose()->setTo(['a@example.com', 'b@example.com'])->send());
+        $this->assertSame(2, $mailer->sentCount);
+        $this->assertNull($mailer->lastError);
+        $warnings = array_filter(Yii::getLogger()->messages, function ($m) {
+            return $m[1] === \yii\log\Logger::LEVEL_WARNING && $m[2] === Mailer::LOG_CATEGORY;
+        });
+        $this->assertCount(1, $warnings);
+    }
+
     public function testHttpClientGivenAsClassNameGetsTheCurlTransport()
     {
         $mailer = new Mailer(['apiKey' => 'key', 'useDefaultEmail' => false, 'httpClient' => HttpClient::class]);
