@@ -66,8 +66,8 @@ Mailer sends one JSON `POST` to `<apiUrl>/transmissions` with [yii2-httpclient](
 
 - `timeout` is the number of seconds a single request may take, 4 by default.
 - `retryLimit` is how many times a failed send is retried, 5 by default; `0` sends only once. Only server errors (5xx), rate limiting (429) and failures to connect (the host can't be resolved or reached) are retried. A timeout or a cut answer is not, because the mail may already be sent; nor is any other 4xx answer (a wrong API key, a rejected transmission).
-- `retryDelay` is the wait before the first retry in seconds, 0.2 by default; it doubles with every further retry, up to 5 seconds.
-- `httpClient` is the HTTP client: an instance, or a configuration array that is merged onto the default (`djagya\sparkpost\HttpClient` with `CurlTransport`), so `['requestConfig' => [...]]` is enough to set a proxy. The default client keeps the API key and the message out of the Yii log and profiler (yii2-httpclient writes every request there); **a client you bring yourself must redact the `Authorization` header itself**.
+- `retryDelay` is the wait before the first retry in seconds, 0.2 by default; it doubles with every further retry, up to 5 seconds. A 429 answer with a `Retry-After` header in seconds is waited for that long instead (also at most 5 seconds).
+- `httpClient` is the HTTP client: an instance, a component id, a class name, or a configuration array; a class name and an array are merged onto the default (`djagya\sparkpost\HttpClient` with `CurlTransport`), so `['requestConfig' => [...]]` is enough to set a proxy. The default client keeps the API key and the message out of the Yii log and profiler (yii2-httpclient writes every request there); **a client you bring yourself (an instance or a component id) must redact the `Authorization` header itself**, and must use `CurlTransport` or turn TLS verification on, as the default transport of yii2-httpclient doesn't verify certificates.
 
 When the transmission still fails, the error is logged and `lastError` holds a `djagya\sparkpost\ApiException` with the HTTP status (`getStatusCode()`, `0` if there was no answer) and the raw response body (`getBody()`, SparkPost describes the error there). With `developmentMode` on (the default) that exception is also thrown; with it off `send()` returns `false`.
 
@@ -182,7 +182,7 @@ Upgrading from 0.4
 - `options` of the message are passed to the API as given; 0.4 sent only `open_tracking`, `click_tracking`, `transactional`, `sandbox`, `start_time` and `inline_css`. A `DateTimeInterface` works as `start_time`.
 - The default `return_path` (`default@sparkpostmail.com`) is no longer sent; set `setReturnPath()` if you need one.
 - `use_draft_template` is now sent under `content`, where the API reads it (draft templates never worked in 0.4).
-- `embed()` and `embedContent()` return `cid:NAME`, the value for `<img src="...">`, where NAME is the name the image is sent with.
+- `embed()` and `embedContent()` return `cid:NAME`, the value for `<img src="...">`, where NAME is the name the image is sent with, URL-encoded (`my logo.png` gives `cid:my%20logo.png`). An empty file name or content throws an `InvalidArgumentException`.
 - New: `apiUrl` (EU region), `timeout`, `retryDelay`.
 - Fixed: embedded images (`embed()`, `embedContent()`) are now sent, and a Cc or Bcc recipient given with a name (`['cc@example.com' => 'Name']`) is now sent as a copy, not as a second main recipient.
 

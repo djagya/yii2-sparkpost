@@ -40,6 +40,7 @@ class Mailer extends BaseMailer
 
     /**
      * Seconds to wait before the first retry; the wait doubles with every further retry, up to 5 seconds.
+     * A 429 answer with a `Retry-After` header (in seconds) is waited for that long instead, also up to 5 seconds.
      * @var float
      */
     public $retryDelay = 0.2;
@@ -57,9 +58,10 @@ class Mailer extends BaseMailer
     public $apiUrl = 'https://api.sparkpost.com/api/v1';
 
     /**
-     * The HTTP client used to talk to the API: an instance, a class name, or a configuration array that is merged onto
-     * the default (HttpClient with CurlTransport). The default client keeps the API key out of the Yii log;
-     * a client you bring must do that itself.
+     * The HTTP client used to talk to the API: an instance, a component id, a class name, or a configuration array;
+     * a class name and an array are merged onto the default (HttpClient with CurlTransport). The default client keeps
+     * the API key out of the Yii log; an instance or a component id you bring must do that itself, and must use
+     * CurlTransport or turn TLS verification on (the default transport of yii2-httpclient doesn't verify certificates).
      * @var Client|array|string
      */
     public $httpClient = [];
@@ -125,6 +127,11 @@ class Mailer extends BaseMailer
                 gettype($this->apiKey) . ' given.');
         }
 
+        // A class name is built like a config array: on its own Instance::ensure would give it the default transport,
+        // which doesn't verify the server certificate.
+        if (is_string($this->httpClient) && class_exists($this->httpClient)) {
+            $this->httpClient = ['class' => $this->httpClient];
+        }
         if (is_array($this->httpClient)) {
             $this->httpClient = ArrayHelper::merge(
                 ['class' => HttpClient::class, 'transport' => CurlTransport::class],
@@ -237,9 +244,13 @@ class Mailer extends BaseMailer
      */
     protected function internalSend($message)
     {
-        $result = $this->postTransmission($message->toSparkPostArray());
+        $payload = $message->toSparkPostArray();
+        $result = $this->postTransmission($payload);
         if (!is_array($result)) {
             // The API answered 2xx, so the mail was most likely accepted; false would invite a resend.
+            // The number of accepted recipients is unknown: sentCount is a best guess, all the recipients sent
+            // (1 when a stored recipients list is used).
+            $this->sentCount = count($payload['recipients']);
             \Yii::warning('SparkPost answered 2xx with a body that is not JSON, the mail is taken as sent',
                 self::LOG_CATEGORY);
 
@@ -289,7 +300,8 @@ class Mailer extends BaseMailer
                 if (!$this->isRetryable($e) || $retry >= $this->retryLimit) {
                     throw $e;
                 }
-                $this->wait(min(self::MAX_RETRY_DELAY, $this->retryDelay * (2 ** $retry)));
+                $delay = $e->getRetryAfter() ?? $this->retryDelay * (2 ** $retry);
+                $this->wait(min(self::MAX_RETRY_DELAY, $delay));
             }
         }
     }
@@ -343,7 +355,10 @@ class Mailer extends BaseMailer
 
         $body = (string)$response->getContent();
         if (!$response->getIsOk()) {
-            throw new ApiException('SparkPost API answered with HTTP ' . $status, $status, $body);
+            $retryAfter = trim((string)$response->getHeaders()->get('Retry-After'));
+
+            throw new ApiException('SparkPost API answered with HTTP ' . $status, $status, $body, null,
+                $status === 429 && ctype_digit($retryAfter) ? (int)$retryAfter : null);
         }
 
         return json_decode($body, true);

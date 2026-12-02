@@ -252,6 +252,33 @@ class MessageTest extends TestCase
         $this->assertSame(['cid:logo.png', 'cid:1-logo.png', 'cid:image_2'], $cids);
     }
 
+    public function testEmbeddedCidIsUrlEncodedButTheSentNameIsNot()
+    {
+        $message = (new Message())->setTo('to@ex.com');
+        $content = file_get_contents(__DIR__ . '/test_image.png');
+
+        $this->assertSame('cid:my%20logo.png', $message->embedContent($content, ['fileName' => 'my logo.png']));
+        $this->assertSame('cid:plain_Name-1.png', $message->embedContent($content, ['fileName' => 'plain_Name-1.png']));
+        $names = array_column($message->toSparkPostArray()['content']['inline_images'], 'name');
+        $this->assertSame(['my logo.png', 'plain_Name-1.png'], $names);
+    }
+
+    public function testEmptyEmbedIsRefused()
+    {
+        $message = new Message();
+
+        foreach (['embed', 'embedContent'] as $method) {
+            foreach (['', null] as $empty) {
+                try {
+                    $message->$method($empty);
+                    $this->fail("$method(" . var_export($empty, true) . ') must throw');
+                } catch (\InvalidArgumentException $e) {
+                    $this->assertCount(0, $message->getImages());
+                }
+            }
+        }
+    }
+
     public function testStartTimeAsDateTimeIsFormatted()
     {
         $message = (new Message())->setTo('to@ex.com')

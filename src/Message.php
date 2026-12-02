@@ -503,7 +503,7 @@ class Message extends BaseMessage
     public function attach($fileName, array $options = [])
     {
         if (!$fileName) {
-            return $this;
+            throw new \InvalidArgumentException('The file name of an embedded image can\'t be empty.');
         }
 
         $this->attachContent(file_get_contents($fileName), [
@@ -549,12 +549,14 @@ class Message extends BaseMessage
      * - contentType: attached file MIME type.
      *
      * @return string the `src` of the image in the message HTML: `cid:` and the name the image is sent with
-     * (unique within the message, so a second file with the same name gets a numeric prefix).
+     * (unique within the message, so a second file with the same name gets a numeric prefix), URL-encoded as RFC 2392
+     * asks (a name of letters, digits and `._~-` stays as it is).
+     * @throws \InvalidArgumentException if the file name is empty or the file is not an image
      */
     public function embed($fileName, array $options = [])
     {
         if (!$fileName) {
-            return $this;
+            throw new \InvalidArgumentException('The file name of an embedded image can\'t be empty.');
         }
 
         $mimeType = FileHelper::getMimeType($fileName);
@@ -580,11 +582,12 @@ class Message extends BaseMessage
      * - contentType: attached file MIME type.
      *
      * @return string the `src` of the image in the message HTML, see `embed()`.
+     * @throws \InvalidArgumentException if the content is empty or not an image
      */
     public function embedContent($content, array $options = [])
     {
         if (!$content) {
-            return $this;
+            throw new \InvalidArgumentException('The content of an embedded image can\'t be empty.');
         }
 
         $mimeType = $this->getBinaryMimeType($content);
@@ -604,7 +607,7 @@ class Message extends BaseMessage
             'data' => base64_encode($content),
         ];
 
-        return 'cid:' . $unique;
+        return 'cid:' . rawurlencode($unique);
     }
 
     /**

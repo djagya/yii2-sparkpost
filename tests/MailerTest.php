@@ -275,6 +275,21 @@ class MailerTest extends TestCase
         $this->assertSame([1, 2, 4, 5, 5, 5], $mailer->waits);
     }
 
+    public function testRetryAfterOf429IsWaitedForAndCapped()
+    {
+        $limited = function ($seconds) {
+            return [429, '{}', ["Retry-After: $seconds"]];
+        };
+        $mailer = $this->mailer(
+            [$limited(3), $limited(30), $limited('Wed, 21 Oct 2026 07:28:00 GMT'), self::RATE_LIMITED, self::OK],
+            ['retryLimit' => 4, 'retryDelay' => 1]
+        );
+
+        $this->assertTrue($this->send($mailer));
+        // 3 s as asked, 30 s capped at 5, then the backoff step (4 s, 8 s capped) when the header is not a number
+        $this->assertSame([3, 5, 4, 5], $mailer->waits);
+    }
+
     public function testNetworkErrorSurfacesAsApiException()
     {
         $error = new HttpClientException('Curl error: #7 - connect', 7);
@@ -331,6 +346,22 @@ class MailerTest extends TestCase
             return $m[1] === \yii\log\Logger::LEVEL_WARNING && $m[2] === Mailer::LOG_CATEGORY;
         });
         $this->assertCount(1, $warnings);
+    }
+
+    public function testSuccessWithoutJsonBodyCountsTheRecipients()
+    {
+        $mailer = $this->mailer([[200, 'OK']]);
+
+        $mailer->compose()->setTo(['a@example.com', 'b@example.com'])->setCc('c@example.com')->send();
+        $this->assertSame(3, $mailer->sentCount);
+    }
+
+    public function testHttpClientGivenAsClassNameGetsTheCurlTransport()
+    {
+        $mailer = new Mailer(['apiKey' => 'key', 'useDefaultEmail' => false, 'httpClient' => HttpClient::class]);
+
+        $this->assertInstanceOf(HttpClient::class, $mailer->httpClient);
+        $this->assertInstanceOf(CurlTransport::class, $mailer->httpClient->getTransport());
     }
 
     public function testPartialHttpClientConfigKeepsTheDefaults()

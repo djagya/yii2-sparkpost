@@ -8,7 +8,7 @@ use yii\httpclient\Transport;
 /**
  * Answers requests from a queue instead of the network, and remembers them.
  *
- * Each answer is either `[status, body]` or a Throwable to throw (a network error).
+ * Each answer is either `[status, body]` (optionally with a third element, a list of extra header lines) or a Throwable to throw (a network error).
  */
 class FakeTransport extends Transport
 {
@@ -30,6 +30,9 @@ class FakeTransport extends Transport
 
         [$status, $body] = $answer;
 
-        return $request->client->createResponse($body, ["HTTP/1.1 $status Fake", 'Content-Type: application/json']);
+        return $request->client->createResponse(
+            $body,
+            array_merge(["HTTP/1.1 $status Fake", 'Content-Type: application/json'], $answer[2] ?? [])
+        );
     }
 }
