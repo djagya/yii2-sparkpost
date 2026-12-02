@@ -9,13 +9,12 @@
 
 namespace djagya\sparkpost;
 
-use Ivory\HttpAdapter\Configuration;
-use Ivory\HttpAdapter\CurlHttpAdapter;
-use SparkPost\APIResponseException;
-use SparkPost\SparkPost;
 use yii\base\InvalidConfigException;
-use yii\BaseYii;
+use yii\di\Instance;
 use yii\helpers\ArrayHelper;
+use yii\httpclient\Client;
+use yii\httpclient\CurlTransport;
+use yii\httpclient\Exception as HttpClientException;
 use yii\mail\BaseMailer;
 
 /**
@@ -28,18 +27,45 @@ class Mailer extends BaseMailer
 {
     const LOG_CATEGORY = 'sparkpost-mailer';
 
+    /** Seconds, the longest wait between two tries. */
+    const MAX_RETRY_DELAY = 5;
+
     /**
-     * Allowed limit for send retries, positive integer.
-     * If limit is reached, last error will be thrown.
+     * How many times a failed send is retried, 0 to send only once.
+     * Only server errors (5xx), 429 and failures to connect are retried; a timeout, a cut answer or any other
+     * 4xx answer never is, as the mail may already have been sent.
      * @var int
      */
     public $retryLimit = 5;
 
     /**
-     * As a default http adapter will be used CurlHttpAdapter.
-     * @var array|callable|string
+     * Seconds to wait before the first retry; the wait doubles with every further retry, up to 5 seconds.
+     * A 429 answer with a `Retry-After` header (in seconds) is waited for that long instead, also up to 5 seconds.
+     * @var float
      */
-    public $httpAdapter;
+    public $retryDelay = 0.2;
+
+    /**
+     * Seconds a single request may take.
+     * @var int
+     */
+    public $timeout = 4;
+
+    /**
+     * SparkPost API base URL. For the EU region use "https://api.eu.sparkpost.com/api/v1".
+     * @var string
+     */
+    public $apiUrl = 'https://api.sparkpost.com/api/v1';
+
+    /**
+     * The HTTP client used to talk to the API: an instance, a component id, a class name, or a configuration array;
+     * a class name and an array are merged onto the default (HttpClient with CurlTransport). A `class` you set must
+     * extend `djagya\sparkpost\HttpClient` (the plain yii\httpclient\Client logs the key and the body). The default client keeps
+     * the API key out of the Yii log; an instance or a component id you bring must do that itself, and must use
+     * CurlTransport or turn TLS verification on (the default transport of yii2-httpclient doesn't verify certificates).
+     * @var Client|array|string
+     */
+    public $httpClient = [];
 
     /**
      * @var string SparkPost API Key, required.
@@ -53,13 +79,6 @@ class Mailer extends BaseMailer
      * @var bool sandbox mode
      */
     public $sandbox = false;
-
-    /**
-     * Additional SparkPost config
-     * @see \SparkPost\SparkPost::$apiDefaults
-     * @var array sparkpost config
-     */
-    public $sparkpostConfig = [];
 
     /**
      * Whether to use default email for 'from' and 'reply to' fields if they are empty.
@@ -92,11 +111,8 @@ class Mailer extends BaseMailer
     public $rejectedCount = 0;
     /** @var string last transaction id */
     public $lastTransmissionId;
-    /** @var null|APIResponseException last transmission exception (if any) */
+    /** @var null|ApiException last transmission exception (if any) */
     public $lastError;
-
-    /** @var SparkPost */
-    private $_sparkPost;
 
     /**
      * @inheritdoc
@@ -112,13 +128,18 @@ class Mailer extends BaseMailer
                 gettype($this->apiKey) . ' given.');
         }
 
-        $this->sparkpostConfig['key'] = $this->apiKey;
-
-        // Initialize the http adapter, cUrl adapter is default
-        $adapterConfig = new Configuration();
-        $adapterConfig->setTimeout(4);
-        $httpAdapter = $this->httpAdapter ? BaseYii::createObject($this->httpAdapter) : new CurlHttpAdapter($adapterConfig);
-        $this->_sparkPost = new SparkPost($httpAdapter, $this->sparkpostConfig);
+        // A class name is built like a config array: on its own Instance::ensure would give it the default transport,
+        // which doesn't verify the server certificate.
+        if (is_string($this->httpClient) && class_exists($this->httpClient)) {
+            $this->httpClient = ['class' => $this->httpClient];
+        }
+        if (is_array($this->httpClient)) {
+            $this->httpClient = ArrayHelper::merge(
+                ['class' => HttpClient::class, 'transport' => CurlTransport::class],
+                $this->httpClient
+            );
+        }
+        $this->httpClient = Instance::ensure($this->httpClient, Client::class);
 
         if ($this->useDefaultEmail && !$this->defaultEmail) {
             if (!isset(\Yii::$app->params['adminEmail'])) {
@@ -188,7 +209,7 @@ class Mailer extends BaseMailer
      * @link https://support.sparkpost.com/customer/en/portal/articles/2140916-extended-error-codes Errors descriptions
      * @param Message $message
      * @return bool
-     * @throws APIResponseException
+     * @throws ApiException in development mode, when the API refuses the transmission or can't be reached
      */
     protected function sendMessage($message)
     {
@@ -202,24 +223,17 @@ class Mailer extends BaseMailer
             return false;
         }
 
-        $attemptsCount = 0;
-        while ($attemptsCount <= $this->retryLimit) {
-            $attemptsCount++;
+        try {
+            return $this->internalSend($message);
+        } catch (ApiException $e) {
+            $this->lastError = $e;
+            \Yii::error("An error occurred in mailer: {$e->getMessage()}, status: {$e->getStatusCode()}, body: {$e->getBody()}",
+                self::LOG_CATEGORY);
 
-            try {
-                return $this->internalSend($message);
-            } catch (APIResponseException $e) {
-                $this->lastError = $e;
+            if ($this->developmentMode) {
+                throw $e;
             }
-        }
 
-        // Transmission wasn't sent.
-        \Yii::error("An error occurred in mailer: {$this->lastError->getMessage()}, code: {$this->lastError->getAPICode()}, api message: \"{$this->lastError->getAPIMessage()}\", api description: \"{$this->lastError->getAPIDescription()}\"",
-            self::LOG_CATEGORY);
-
-        if ($this->developmentMode) {
-            throw $this->lastError;
-        } else {
             return false;
         }
     }
@@ -227,21 +241,34 @@ class Mailer extends BaseMailer
     /**
      * @param Message $message
      * @return bool
+     * @throws ApiException
      */
     protected function internalSend($message)
     {
-        $result = $this->_sparkPost->transmission->send($message->toSparkPostArray());
+        $payload = $message->toSparkPostArray();
+        $result = $this->postTransmission($payload);
+        if (!isset($result['results'])) {
+            // The API answered 2xx, so the mail was most likely accepted; false would invite a resend.
+            // The number of accepted recipients is unknown: sentCount is a best guess, all the recipients sent
+            // (1 when a stored recipients list is used).
+            $this->sentCount = count($payload['recipients']);
+            \Yii::warning('SparkPost answered 2xx with a body that is not JSON or has no "results", the mail is taken as sent',
+                self::LOG_CATEGORY);
+
+            return true;
+        }
+
         $this->lastTransmissionId = ArrayHelper::getValue($result, 'results.id');
 
         // Rejected messages.
-        $this->rejectedCount = ArrayHelper::getValue($result, 'results.total_rejected_recipients');
+        $this->rejectedCount = (int)ArrayHelper::getValue($result, 'results.total_rejected_recipients', 0);
         if ($this->rejectedCount > 0) {
             \Yii::info("Transmission #{$this->lastTransmissionId}: {$this->rejectedCount} rejected",
                 self::LOG_CATEGORY);
         }
 
         // Sent messages.
-        $this->sentCount = ArrayHelper::getValue($result, 'results.total_accepted_recipients');
+        $this->sentCount = (int)ArrayHelper::getValue($result, 'results.total_accepted_recipients', 0);
         if ($this->sentCount === 0) {
             \Yii::info("Transmission #{$this->lastTransmissionId} was rejected: all {$this->rejectedCount} rejected",
                 self::LOG_CATEGORY);
@@ -253,10 +280,88 @@ class Mailer extends BaseMailer
     }
 
     /**
-     * @return SparkPost
+     * Posts the transmission to the API, retrying up to `retryLimit` times when a retry is safe.
+     *
+     * @param array $payload
+     * @return array|null the decoded response body, null if it is not JSON
+     * @throws ApiException on any failure that isn't retried at once, or once the retries are used up
      */
-    public function getSparkPost()
+    private function postTransmission(array $payload)
     {
-        return $this->_sparkPost;
+        try {
+            $json = json_encode($payload, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw new ApiException('The message can\'t be encoded to JSON: ' . $e->getMessage(), 0, '', $e);
+        }
+
+        for ($retry = 0; ; $retry++) {
+            try {
+                return $this->post($json);
+            } catch (ApiException $e) {
+                if (!$this->isRetryable($e) || $retry >= $this->retryLimit) {
+                    throw $e;
+                }
+                $delay = $e->getRetryAfter() ?? $this->retryDelay * (2 ** $retry);
+                $this->wait(min(self::MAX_RETRY_DELAY, $delay));
+            }
+        }
+    }
+
+    /**
+     * A retry is safe when the API says it is busy (5xx, 429) or when the request never got to the API:
+     * the host can't be resolved (curl error 6) or reached (7). After a timeout or a cut answer the mail may be sent.
+     *
+     * @param ApiException $e
+     * @return bool
+     */
+    private function isRetryable(ApiException $e)
+    {
+        $status = $e->getStatusCode();
+        if ($status > 0) {
+            return $status >= 500 || $status === 429;
+        }
+
+        $previous = $e->getPrevious();
+
+        return $previous instanceof HttpClientException && in_array($previous->getCode(), [6, 7], true);
+    }
+
+    /**
+     * Pauses before a retry.
+     * @param float $seconds
+     */
+    protected function wait($seconds)
+    {
+        usleep((int)($seconds * 1000000));
+    }
+
+    /**
+     * @param string $json the request body
+     * @return array|null the decoded response body, null if it is not JSON
+     * @throws ApiException unless the API answers 2xx; status 0 means no answer was received
+     */
+    private function post($json)
+    {
+        try {
+            $response = $this->httpClient->post(
+                rtrim($this->apiUrl, '/') . '/transmissions',
+                $json,
+                ['Authorization' => $this->apiKey, 'Content-Type' => 'application/json'],
+                ['timeout' => $this->timeout]
+            )->send();
+            $status = (int)$response->getStatusCode();
+        } catch (HttpClientException $e) {
+            throw new ApiException('SparkPost API is unreachable: ' . $e->getMessage(), 0, '', $e);
+        }
+
+        $body = (string)$response->getContent();
+        if (!$response->getIsOk()) {
+            $retryAfter = trim((string)$response->getHeaders()->get('Retry-After'));
+
+            throw new ApiException('SparkPost API answered with HTTP ' . $status, $status, $body, null,
+                $status === 429 && ctype_digit($retryAfter) ? (int)$retryAfter : null);
+        }
+
+        return json_decode($body, true);
     }
 }

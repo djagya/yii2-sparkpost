@@ -1,6 +1,5 @@
 {
   "name": "djagya/yii2-sparkpost",
-  "version": "0.4.2",
   "description": "A library provides Yii2 integration with SparkPost mail service",
   "keywords": [
     "sparkpost",
@@ -11,17 +10,34 @@
     "mailer"
   ],
   "require": {
-    "php": ">=5.5",
-    "yiisoft/yii2": "*",
-    "sparkpost/sparkpost": "~1.0"
+    "php": ">=8.1",
+    "ext-curl": "*",
+    "ext-fileinfo": "*",
+    "yiisoft/yii2": "~2.0.55",
+    "yiisoft/yii2-httpclient": "~2.0.17"
   },
   "require-dev": {
-    "codeception/codeception": "2.1.*",
-    "yiisoft/yii2-apidoc": "~2.0.0"
+    "phpunit/phpunit": "^10.5 || ^11.5 || ^12.0"
   },
+  "repositories": [
+    {
+      "type": "composer",
+      "url": "https://asset-packagist.org"
+    }
+  ],
   "autoload": {
     "psr-4": {
       "djagya\\sparkpost\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "djagya\\sparkpost\\tests\\": "tests/"
+    }
+  },
+  "config": {
+    "allow-plugins": {
+      "yiisoft/yii2-composer": true
     }
   },
   "license": "MIT",

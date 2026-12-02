@@ -2,5 +2,5 @@
 composer.lock
 .idea
 
-tests/_output/*
-tests/_support/_generated/*
+.phpunit.cache
+.phpunit.result.cache
