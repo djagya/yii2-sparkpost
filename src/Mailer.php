@@ -27,15 +27,19 @@ class Mailer extends BaseMailer
 {
     const LOG_CATEGORY = 'sparkpost-mailer';
 
+    /** Seconds, the longest wait between two tries. */
+    const MAX_RETRY_DELAY = 5;
+
     /**
      * How many times a failed send is retried, 0 to send only once.
-     * Only server errors (5xx) and network errors are retried, a 4xx answer never is.
+     * Only server errors (5xx), 429 and failures to connect are retried; a timeout, a cut answer or any other
+     * 4xx answer never is, as the mail may already have been sent.
      * @var int
      */
     public $retryLimit = 5;
 
     /**
-     * Seconds to wait before the first retry; the wait doubles with every further retry.
+     * Seconds to wait before the first retry; the wait doubles with every further retry, up to 5 seconds.
      * @var float
      */
     public $retryDelay = 0.2;
@@ -53,10 +57,12 @@ class Mailer extends BaseMailer
     public $apiUrl = 'https://api.sparkpost.com/api/v1';
 
     /**
-     * The HTTP client (an instance or a configuration array) used to talk to the API.
-     * @var Client|array
+     * The HTTP client used to talk to the API: an instance, a class name, or a configuration array that is merged onto
+     * the default (HttpClient with CurlTransport). The default client keeps the API key out of the Yii log;
+     * a client you bring must do that itself.
+     * @var Client|array|string
      */
-    public $httpClient = ['class' => Client::class, 'transport' => CurlTransport::class];
+    public $httpClient = [];
 
     /**
      * @var string SparkPost API Key, required.
@@ -119,6 +125,12 @@ class Mailer extends BaseMailer
                 gettype($this->apiKey) . ' given.');
         }
 
+        if (is_array($this->httpClient)) {
+            $this->httpClient = ArrayHelper::merge(
+                ['class' => HttpClient::class, 'transport' => CurlTransport::class],
+                $this->httpClient
+            );
+        }
         $this->httpClient = Instance::ensure($this->httpClient, Client::class);
 
         if ($this->useDefaultEmail && !$this->defaultEmail) {
@@ -226,6 +238,14 @@ class Mailer extends BaseMailer
     protected function internalSend($message)
     {
         $result = $this->postTransmission($message->toSparkPostArray());
+        if (!is_array($result)) {
+            // The API answered 2xx, so the mail was most likely accepted; false would invite a resend.
+            \Yii::warning('SparkPost answered 2xx with a body that is not JSON, the mail is taken as sent',
+                self::LOG_CATEGORY);
+
+            return true;
+        }
+
         $this->lastTransmissionId = ArrayHelper::getValue($result, 'results.id');
 
         // Rejected messages.
@@ -248,41 +268,74 @@ class Mailer extends BaseMailer
     }
 
     /**
-     * Posts the transmission to the API, retrying server (5xx) and network errors up to `retryLimit` times.
+     * Posts the transmission to the API, retrying up to `retryLimit` times when a retry is safe.
      *
      * @param array $payload
-     * @return array the decoded response body
-     * @throws ApiException on a 4xx answer at once, on any other failure once the retries are used up
+     * @return array|null the decoded response body, null if it is not JSON
+     * @throws ApiException on any failure that isn't retried at once, or once the retries are used up
      */
     private function postTransmission(array $payload)
     {
+        try {
+            $json = json_encode($payload, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw new ApiException('The message can\'t be encoded to JSON: ' . $e->getMessage(), 0, '', $e);
+        }
+
         for ($retry = 0; ; $retry++) {
             try {
-                return $this->post($payload);
+                return $this->post($json);
             } catch (ApiException $e) {
-                $retryable = $e->getStatusCode() === 0 || $e->getStatusCode() >= 500;
-                if (!$retryable || $retry >= $this->retryLimit) {
+                if (!$this->isRetryable($e) || $retry >= $this->retryLimit) {
                     throw $e;
                 }
-                usleep((int)($this->retryDelay * (2 ** $retry) * 1000000));
+                $this->wait(min(self::MAX_RETRY_DELAY, $this->retryDelay * (2 ** $retry)));
             }
         }
     }
 
     /**
-     * @param array $payload
-     * @return array the decoded response body
+     * A retry is safe when the API says it is busy (5xx, 429) or when the request never got to the API:
+     * the host can't be resolved (curl error 6) or reached (7). After a timeout or a cut answer the mail may be sent.
+     *
+     * @param ApiException $e
+     * @return bool
+     */
+    private function isRetryable(ApiException $e)
+    {
+        $status = $e->getStatusCode();
+        if ($status > 0) {
+            return $status >= 500 || $status === 429;
+        }
+
+        $previous = $e->getPrevious();
+
+        return $previous instanceof HttpClientException && in_array($previous->getCode(), [6, 7], true);
+    }
+
+    /**
+     * Pauses before a retry.
+     * @param float $seconds
+     */
+    protected function wait($seconds)
+    {
+        usleep((int)($seconds * 1000000));
+    }
+
+    /**
+     * @param string $json the request body
+     * @return array|null the decoded response body, null if it is not JSON
      * @throws ApiException unless the API answers 2xx; status 0 means no answer was received
      */
-    private function post(array $payload)
+    private function post($json)
     {
         try {
             $response = $this->httpClient->post(
                 rtrim($this->apiUrl, '/') . '/transmissions',
-                $payload,
-                ['Authorization' => $this->apiKey],
+                $json,
+                ['Authorization' => $this->apiKey, 'Content-Type' => 'application/json'],
                 ['timeout' => $this->timeout]
-            )->setFormat(Client::FORMAT_JSON)->send();
+            )->send();
             $status = (int)$response->getStatusCode();
         } catch (HttpClientException $e) {
             throw new ApiException('SparkPost API is unreachable: ' . $e->getMessage(), 0, '', $e);
@@ -293,6 +346,6 @@ class Mailer extends BaseMailer
             throw new ApiException('SparkPost API answered with HTTP ' . $status, $status, $body);
         }
 
-        return json_decode($body, true) ?: [];
+        return json_decode($body, true);
     }
 }

@@ -136,7 +136,7 @@ class Message extends BaseMessage
     /**
      * Additional SparkPost message options:
      * [
-     *  'start_time' => string, // Format YYYY-MM-DDTHH:MM:SS+-HH:MM or "now". Example: '2015-02-11T08:00:00-04:00'.
+     *  'start_time' => string|\DateTimeInterface, // Format YYYY-MM-DDTHH:MM:SS+-HH:MM or "now". Example: '2015-02-11T08:00:00-04:00'.
      *  'open_tracking' => true,
      *  'click_tracking' => true,
      *  'transactional' => false,
@@ -545,10 +545,11 @@ class Message extends BaseMessage
      * @param string $fileName file name.
      * @param array $options options for embed file. Valid options are:
      *
-     * - fileName: name, which should be used to attach file and will be used as a CID.
+     * - fileName: name, which the image is sent with and the CID is built from.
      * - contentType: attached file MIME type.
      *
-     * @return string attachment CID.
+     * @return string the `src` of the image in the message HTML: `cid:` and the name the image is sent with
+     * (unique within the message, so a second file with the same name gets a numeric prefix).
      */
     public function embed($fileName, array $options = [])
     {
@@ -575,10 +576,10 @@ class Message extends BaseMessage
      * @param string $content attachment file content.
      * @param array $options options for embed file. Valid options are:
      *
-     * - fileName: name, which should be used to attach file and will be used as a CID.
+     * - fileName: name, which the image is sent with and the CID is built from.
      * - contentType: attached file MIME type.
      *
-     * @return string attachment CID.
+     * @return string the `src` of the image in the message HTML, see `embed()`.
      */
     public function embedContent($content, array $options = [])
     {
@@ -591,15 +592,19 @@ class Message extends BaseMessage
             throw new \InvalidArgumentException("Only images can be embed. Given content is " . $mimeType);
         }
 
-        $cid = 'image_' . count($this->_images);
+        $name = ArrayHelper::getValue($options, 'fileName', 'image_' . count($this->_images));
+        $taken = array_column($this->_images, 'name');
+        for ($i = 1, $unique = $name; in_array($unique, $taken, true); $i++) {
+            $unique = $i . '-' . $name;
+        }
 
         $this->_images[] = [
             'type' => ArrayHelper::getValue($options, 'contentType', $mimeType),
-            'name' => ArrayHelper::getValue($options, 'fileName', $cid),
+            'name' => $unique,
             'data' => base64_encode($content),
         ];
 
-        return $cid;
+        return 'cid:' . $unique;
     }
 
     /**
@@ -644,7 +649,7 @@ class Message extends BaseMessage
     /**
      * Possible values:
      * [
-     *  'start_time' => string, // Format YYYY-MM-DDTHH:MM:SS+-HH:MM or "now". Example: '2015-02-11T08:00:00-04:00'.
+     *  'start_time' => string|\DateTimeInterface, // Format YYYY-MM-DDTHH:MM:SS+-HH:MM or "now". Example: '2015-02-11T08:00:00-04:00'.
      *  'open_tracking' => bool,
      *  'click_tracking' => bool,
      *  'transactional' => bool,
@@ -799,13 +804,18 @@ class Message extends BaseMessage
      */
     public function toSparkPostArray()
     {
+        $options = $this->_options;
+        if (isset($options['start_time']) && $options['start_time'] instanceof \DateTimeInterface) {
+            $options['start_time'] = $options['start_time']->format(\DateTimeInterface::ATOM);
+        }
+
         return $this->withoutEmpty([
             'campaign_id' => $this->_campaign,
             'description' => $this->_description,
             'metadata' => $this->_metadata,
             'substitution_data' => $this->_substitutionData,
             'return_path' => $this->_returnPath,
-            'options' => $this->_options,
+            'options' => $options,
             'recipients' => $this->isListUsed() ? ['list_id' => $this->_to['list_id']] : $this->buildRecipients(),
             'content' => $this->withoutEmpty([
                 'from' => $this->_from,

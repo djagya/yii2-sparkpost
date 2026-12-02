@@ -200,7 +200,7 @@ class MessageTest extends TestCase
         $fileName = __DIR__ . '/test_image.png';
 
         $cid = $message->embed($fileName);
-        $this->assertEquals('image_0', $cid);
+        $this->assertEquals('cid:test_image.png', $cid);
 
         $images = $message->getImages();
         $this->assertCount(1, $images);
@@ -210,7 +210,7 @@ class MessageTest extends TestCase
         $this->assertEquals($image['data'], base64_encode(file_get_contents($fileName)));
 
         $cid1 = $message->embed($fileName);
-        $this->assertEquals('image_1', $cid1);
+        $this->assertEquals('cid:1-test_image.png', $cid1);
         $this->assertCount(2, $message->getImages());
     }
 
@@ -221,7 +221,7 @@ class MessageTest extends TestCase
         $fileName = __DIR__ . '/test_image.png';
 
         $cid = $message->embedContent(file_get_contents($fileName), ['fileName' => 'test_image.png']);
-        $this->assertEquals('image_0', $cid);
+        $this->assertEquals('cid:test_image.png', $cid);
 
         $images = $message->getImages();
         $this->assertCount(1, $images);
@@ -233,7 +233,31 @@ class MessageTest extends TestCase
         $images = $message->getImages();
         $this->assertCount(2, $images);
         $this->assertEquals('image_1', $images[1]['name']);
-        $this->assertEquals('image_1', $cid1);
+        $this->assertEquals('cid:image_1', $cid1);
+    }
+
+    public function testEmbeddedCidMatchesTheSentName()
+    {
+        $message = (new Message())->setTo('to@ex.com');
+        $content = file_get_contents(__DIR__ . '/test_image.png');
+
+        $cids = [
+            $message->embedContent($content, ['fileName' => 'logo.png']),
+            $message->embedContent($content, ['fileName' => 'logo.png']),
+            $message->embedContent($content),
+        ];
+
+        $names = array_column($message->toSparkPostArray()['content']['inline_images'], 'name');
+        $this->assertSame(['logo.png', '1-logo.png', 'image_2'], $names);
+        $this->assertSame(['cid:logo.png', 'cid:1-logo.png', 'cid:image_2'], $cids);
+    }
+
+    public function testStartTimeAsDateTimeIsFormatted()
+    {
+        $message = (new Message())->setTo('to@ex.com')
+            ->setOptions(['start_time' => new \DateTimeImmutable('2026-12-02 08:00:00', new \DateTimeZone('-04:00'))]);
+
+        $this->assertSame('2026-12-02T08:00:00-04:00', $message->toSparkPostArray()['options']['start_time']);
     }
 
     private function userData()
